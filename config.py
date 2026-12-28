@@ -3,6 +3,11 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Union
 
+# Основной провайдер - NanoGPT (OpenAI-совместимый API). Модель minimax/minimax-m3 - та же
+# MiniMax-M3, что была раньше, но через NanoGPT. Любую другую можно задать через AI_MODEL.
+NANOGPT_URL = "https://api.nano-gpt.com/api/v1/chat/completions"
+NANOGPT_MODEL = "minimax/minimax-m3"
+# Прежний вариант: свой ключ MiniMax. Включается сам, только если нового ключа нет.
 MINIMAX_URL = "https://api.minimax.io/v1/chat/completions"
 DEFAULT_MODEL = "MiniMax-M3"
 THINKING_MODES = ("disabled", "adaptive")
@@ -30,7 +35,7 @@ DEFAULT_PROMPT = (
 
 
 def thinking_mode(raw: str) -> str:
-    """Как просить MiniMax не рассуждать вслух: по умолчанию «выключено», «adaptive» - по желанию."""
+    """Как просить модель не рассуждать вслух: по умолчанию «выключено», «adaptive» - по желанию."""
     value = (raw or "").strip().casefold()
     return "adaptive" if value in THINKING_MODES else "disabled"
 
@@ -137,9 +142,11 @@ class Config:
     session_string: str
     management_chat: Union[int, str, None] = None
     promo_bot: Union[int, str, None] = None
-    minimax_api_key: str = ""
-    ai_url: str = MINIMAX_URL
-    ai_model: str = DEFAULT_MODEL
+    ai_api_key: str = ""
+    ai_provider: str = "nanogpt"
+    ai_key_name: str = "NANOGPT_API_KEY"
+    ai_url: str = NANOGPT_URL
+    ai_model: str = NANOGPT_MODEL
     ai_prompt: str = DEFAULT_PROMPT
     ai_max_tokens: int = 2000
     ai_thinking: str = "disabled"
@@ -172,7 +179,7 @@ class Config:
 
     @property
     def ai_enabled(self) -> bool:
-        """Общий выключатель нейросети: REWRITE=0 - и ни один пост не уходит через MiniMax.
+        """Общий выключатель нейросети: REWRITE=0 - и ни один пост не уходит в нейросеть.
 
         Кнопка выбора текста при этом не ломается: она по-прежнему хранит выбор
         человека, просто он не действует, пока общая настройка выключена.
@@ -204,6 +211,19 @@ class Config:
         if missing:
             raise ConfigError("Не заданы переменные: " + ", ".join(missing))
 
+        # Ключ нейросети: NANOGPT_API_KEY (или AI_API_KEY) -> NanoGPT. Старый MINIMAX_API_KEY
+        # работает как раньше, только если нового ключа нет.
+        ai_api_key = _text("NANOGPT_API_KEY") or _text("AI_API_KEY")
+        if ai_api_key or not _text("MINIMAX_API_KEY"):
+            ai_provider, ai_key_name = "nanogpt", "NANOGPT_API_KEY"
+            ai_url = _text("AI_API_URL", NANOGPT_URL)
+            ai_default_model = NANOGPT_MODEL
+        else:
+            ai_api_key = _text("MINIMAX_API_KEY")
+            ai_provider, ai_key_name = "minimax", "MINIMAX_API_KEY"
+            ai_url = _text("AI_API_URL") or _text("MINIMAX_API_URL", MINIMAX_URL)
+            ai_default_model = DEFAULT_MODEL
+
         try:
             promo_views, promo_views_max = parse_views_range(_text("PROMO_VIEWS"), low=0)
         except ValueError:
@@ -215,9 +235,11 @@ class Config:
             session_string=_text("SESSION_STRING"),
             management_chat=_chat(_text("MANAGEMENT_CHAT")) or None,
             promo_bot=_chat(_text("PROMO_BOT")) or None,
-            minimax_api_key=_text("MINIMAX_API_KEY"),
-            ai_url=_text("MINIMAX_API_URL", MINIMAX_URL),
-            ai_model=_text("AI_MODEL", DEFAULT_MODEL),
+            ai_api_key=ai_api_key,
+            ai_provider=ai_provider,
+            ai_key_name=ai_key_name,
+            ai_url=ai_url,
+            ai_model=_text("AI_MODEL", ai_default_model),
             ai_prompt=_text("AI_SYSTEM_PROMPT", DEFAULT_PROMPT),
             ai_max_tokens=int(_number("AI_MAX_TOKENS", 2000)),
             ai_thinking=thinking_mode(_text("AI_THINKING")),
@@ -277,8 +299,8 @@ class Config:
         thinking = "размышления вслух выключены" if self.ai_thinking == "disabled" else "размышления вслух включены"
         if not self.ai_enabled:
             ai = "REWRITE=0 - к текстам нейросеть не подключаем вообще"
-        elif not self.minimax_api_key:
-            ai = "ключа MINIMAX_API_KEY нет - публикуем оригинальный текст"
+        elif not self.ai_api_key:
+            ai = f"ключа {self.ai_key_name} нет - публикуем оригинальный текст"
         else:
             ai = f"{self.ai_model} ({thinking}), попыток: {self.ai_retries}, пауза: {self.ai_retry_delay} сек"
         if not self.ai_enabled:
