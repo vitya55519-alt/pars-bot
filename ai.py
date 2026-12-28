@@ -75,7 +75,7 @@ class AiRewriter:
     def __init__(self, cfg, session: aiohttp.ClientSession):
         self.cfg = cfg
         self.session = session
-        # параметр thinking понимают не все адреса MiniMax: при отказе перестаём его слать
+        # параметр про размышления понимают не все адреса и модели: при отказе перестаём его слать
         self.supports_thinking = True
 
     def payload(self, text: str) -> dict:
@@ -85,23 +85,30 @@ class AiRewriter:
                 {"role": "system", "content": self.cfg.ai_prompt},
                 {"role": "user", "content": text},
             ],
-            "max_completion_tokens": self.cfg.ai_max_tokens,
         }
-        if self.cfg.ai_thinking and self.supports_thinking:
-            body["thinking"] = {"type": self.cfg.ai_thinking}
+        if self.cfg.ai_provider == "minimax":
+            body["max_completion_tokens"] = self.cfg.ai_max_tokens
+            if self.cfg.ai_thinking and self.supports_thinking:
+                body["thinking"] = {"type": self.cfg.ai_thinking}
+        else:
+            # NanoGPT: OpenAI-формат, лимит токенов называется max_tokens; размышления
+            # модели, если просили не рассуждать, не возвращаем (reasoning.exclude).
+            body["max_tokens"] = self.cfg.ai_max_tokens
+            if self.cfg.ai_thinking == "disabled" and self.supports_thinking:
+                body["reasoning"] = {"exclude": True}
         return body
 
     async def rewrite(self, text: str) -> str:
         if not self.cfg.ai_enabled:
-            # Общий выключатель REWRITE=0: запрос к MiniMax не уходит ни при каких
+            # Общий выключатель REWRITE=0: запрос в нейросеть не уходит ни при каких
             # настройках канала - выбор человека сохранён и заработает вместе с REWRITE=1.
             return cut(text)
-        if not self.cfg.minimax_api_key:
-            log.warning("MINIMAX_API_KEY пуст -> публикуем оригинальный текст.")
+        if not self.cfg.ai_api_key:
+            log.warning("%s пуст -> публикуем оригинальный текст.", self.cfg.ai_key_name)
             return cut(text)
 
         headers = {
-            "Authorization": f"Bearer {self.cfg.minimax_api_key}",
+            "Authorization": f"Bearer {self.cfg.ai_api_key}",
             "Content-Type": "application/json",
         }
         timeout = aiohttp.ClientTimeout(total=self.cfg.ai_timeout)
@@ -116,14 +123,20 @@ class AiRewriter:
                     if resp.status in FATAL_STATUSES:
                         log.warning(
                             "ИИ ответил HTTP %s (%s) -> публикуем оригинальный текст. "
-                            "Нужен рабочий ключ или баланс MiniMax.",
+                            "Нужен рабочий ключ или баланс %s.",
                             resp.status,
                             brief(body),
+                            "MiniMax" if self.cfg.ai_provider == "minimax" else "NanoGPT",
                         )
                         return cut(text)
-                    if resp.status == 400 and "thinking" in body.lower() and self.supports_thinking:
+                    lowered = body.lower()
+                    if (
+                        resp.status == 400
+                        and ("thinking" in lowered or "reasoning" in lowered)
+                        and self.supports_thinking
+                    ):
                         self.supports_thinking = False
-                        log.warning("Этот адрес MiniMax не принимает параметр thinking - дальше шлю без него.")
+                        log.warning("Эта модель не принимает параметр про размышления - дальше шлю без него.")
                         continue
                     if resp.status != 200:
                         reason = f"HTTP {resp.status}: {brief(body)}"
