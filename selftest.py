@@ -494,7 +494,7 @@ def make_cfg(**kwargs):
         session_string="1s",
         management_chat=None,
         promo_bot="promo_bot",
-        minimax_api_key="",
+        ai_api_key="",
         # тестовые миры живут с включённой нейросетью: почти все проверки механики
         # поста идут через рерайт. Отдельный блок [4в] проверяет REWRITE=0.
         rewrite_switch=True,
@@ -1231,7 +1231,7 @@ async def check_flood_and_ai():
         FakeResponse(200, {"base_resp": {"status_code": 1002, "status_msg": "нехорошо"}}),
         FakeResponse(200, {"choices": [{"message": {"content": "готовый текст"}}]}),
     ])
-    cfg = make_cfg(minimax_api_key="key")
+    cfg = make_cfg(ai_api_key="key")
     world2 = build_world(cfg)
     bot2 = ParsBot(world2["client"], cfg, AiRewriter(cfg, session), Registry(world2["client"], cfg), session)
     await bot2.setup()
@@ -1240,7 +1240,7 @@ async def check_flood_and_ai():
     check("опубликован ответ нейросети", world2["client"].posted[0].caption == "готовый текст", world2["client"].posted[0].caption)
 
     dead = FakeSession([FakeResponse(502, text="") for _ in range(5)])
-    cfg3 = make_cfg(minimax_api_key="key")
+    cfg3 = make_cfg(ai_api_key="key")
     world3 = build_world(cfg3)
     bot3 = ParsBot(world3["client"], cfg3, AiRewriter(cfg3, dead), Registry(world3["client"], cfg3), dead)
     await bot3.setup()
@@ -1256,7 +1256,7 @@ async def check_flood_and_ai():
 
 
     broke = FakeSession([FakeResponse(402, text="insufficient balance (1008)") for _ in range(5)])
-    cfg4 = make_cfg(minimax_api_key="key")
+    cfg4 = make_cfg(ai_api_key="key")
     world4 = build_world(cfg4)
     bot4 = ParsBot(world4["client"], cfg4, AiRewriter(cfg4, broke), Registry(world4["client"], cfg4), broke)
     await bot4.setup()
@@ -1294,17 +1294,49 @@ async def check_ai_clean_answer():
     long_answer = cut("пост " * 2000)
     check("длинный ответ не режется до 1024", 1024 < len(long_answer) <= MAX_OUTPUT, str(len(long_answer)))
 
-    cfg = make_cfg(minimax_api_key="key")
+    cfg = make_cfg(ai_api_key="key", ai_provider="minimax")
     answered = {"choices": [{"message": {"content": with_tags}}]}
     session = FakeSession([FakeResponse(400, text="unsupported parameter: thinking"), FakeResponse(200, answered)])
     rewriter = AiRewriter(cfg, session)
     text = await rewriter.rewrite("исходный текст")
-    check("размышления вслух просим выключить", session.calls[0][1].get("thinking") == {"type": "disabled"},
+    check("MiniMax: размышления вслух просим выключить", session.calls[0][1].get("thinking") == {"type": "disabled"},
           str(session.calls[0][1].get("thinking")))
+    check("MiniMax: лимит токенов - max_completion_tokens",
+          session.calls[0][1].get("max_completion_tokens") == cfg.ai_max_tokens and "max_tokens" not in session.calls[0][1])
     check("адрес без такого параметра - шлём без него",
           session.calls[1][1].get("thinking") is None and rewriter.supports_thinking is False,
           str(session.calls[1][1].get("thinking")))
     check("публикуем русский ответ, а не монолог", text == "«Зенит» выиграл", text[:80])
+
+    # ==== NanoGPT: OpenAI-формат, ключ в Bearer, max_tokens, reasoning.exclude ====
+    from config import NANOGPT_MODEL, NANOGPT_URL
+
+    nano_cfg = make_cfg(ai_api_key="nano-key")
+    nano_session = FakeSession([
+        FakeResponse(400, text='{"error":{"message":"unknown field reasoning"}}'),
+        FakeResponse(200, {"choices": [{"message": {"content": "Готовый пост"}}]}),
+    ])
+    nano = AiRewriter(nano_cfg, nano_session)
+    nano_out = await nano.rewrite("исходный текст")
+    first = nano_session.calls[0]
+    check("NanoGPT по умолчанию: адрес и модель", nano_cfg.ai_url == NANOGPT_URL and nano_cfg.ai_model == NANOGPT_MODEL == "minimax/minimax-m3",
+          f"{nano_cfg.ai_url} {nano_cfg.ai_model}")
+    check("NanoGPT: запрос уходит на адрес NanoGPT с ключом в Bearer",
+          first[0] == NANOGPT_URL and first[3]["Authorization"] == "Bearer nano-key", str(first[0]))
+    check("NanoGPT: лимит токенов - max_tokens, MiniMax-параметров нет",
+          first[1].get("max_tokens") == nano_cfg.ai_max_tokens and "max_completion_tokens" not in first[1] and "thinking" not in first[1],
+          str(sorted(first[1])))
+    check("NanoGPT: размышления модели не возвращаем (reasoning.exclude)", first[1].get("reasoning") == {"exclude": True},
+          str(first[1].get("reasoning")))
+    check("NanoGPT: отказ от reasoning - шлём без него и получаем ответ",
+          nano_session.calls[1][1].get("reasoning") is None and nano_out == "Готовый пост", nano_out)
+    adaptive_cfg = make_cfg(ai_api_key="nano-key", ai_thinking="adaptive")
+    check("NanoGPT: AI_THINKING=adaptive reasoning не трогает",
+          "reasoning" not in AiRewriter(adaptive_cfg, FakeSession([])).payload("текст"))
+    nano_broke = FakeSession([FakeResponse(402, text='{"error":402,"message":"Insufficient balance"}') for _ in range(5)])
+    out402 = await AiRewriter(make_cfg(ai_api_key="nano-key"), nano_broke).rewrite("исходный текст")
+    check("NanoGPT: 402 - одна попытка и оригинал", len(nano_broke.calls) == 1 and out402 == "исходный текст",
+          f"{len(nano_broke.calls)} {out402[:20]}")
 
     only_mono = FakeSession([FakeResponse(200, {"choices": [{"message": {"content": f"<think>{monologue}"}}]}) for _ in range(3)])
     out = await AiRewriter(cfg, only_mono).rewrite("пост автора")
@@ -1438,6 +1470,34 @@ async def check_ai_switched_off():
         check("одиночный PROMO_VIEWS работает как раньше", loaded.promo_views == 144 and loaded.promo_views_max is None,
               str(loaded.promo_views_max))
         os.environ.pop("PROMO_VIEWS", None)
+
+        # ==== выбор провайдера нейросети по тому, какой ключ задан ====
+        for name in ("NANOGPT_API_KEY", "AI_API_KEY", "MINIMAX_API_KEY", "MINIMAX_API_URL", "AI_API_URL", "AI_MODEL"):
+            os.environ.pop(name, None)
+        loaded = Config.load()
+        check("без ключей: NanoGPT по умолчанию, ключа нет",
+              loaded.ai_provider == "nanogpt" and loaded.ai_api_key == "" and loaded.ai_key_name == "NANOGPT_API_KEY"
+              and loaded.ai_url.startswith("https://api.nano-gpt.com/api/v1/"), f"{loaded.ai_provider} {loaded.ai_url}")
+        os.environ["NANOGPT_API_KEY"] = "sk-nano-test"
+        loaded = Config.load()
+        check("NANOGPT_API_KEY включает NanoGPT и модель minimax/minimax-m3",
+              loaded.ai_provider == "nanogpt" and loaded.ai_api_key == "sk-nano-test" and loaded.ai_model == "minimax/minimax-m3",
+              f"{loaded.ai_provider} {loaded.ai_model}")
+        os.environ["MINIMAX_API_KEY"] = "old-minimax"
+        loaded = Config.load()
+        check("новый ключ главнее старого MINIMAX_API_KEY", loaded.ai_provider == "nanogpt" and loaded.ai_api_key == "sk-nano-test")
+        os.environ["AI_MODEL"] = "deepseek-chat"
+        check("AI_MODEL меняет модель NanoGPT", Config.load().ai_model == "deepseek-chat")
+        os.environ.pop("AI_MODEL", None)
+        os.environ.pop("NANOGPT_API_KEY", None)
+        loaded = Config.load()
+        check("только старый MINIMAX_API_KEY: работает как раньше (MiniMax)",
+              loaded.ai_provider == "minimax" and loaded.ai_api_key == "old-minimax" and loaded.ai_model == "MiniMax-M3"
+              and loaded.ai_url == "https://api.minimax.io/v1/chat/completions", f"{loaded.ai_provider} {loaded.ai_url}")
+        os.environ.pop("MINIMAX_API_KEY", None)
+        os.environ["AI_API_KEY"] = "generic"
+        check("AI_API_KEY тоже принимается", Config.load().ai_api_key == "generic" and Config.load().ai_provider == "nanogpt")
+        os.environ.pop("AI_API_KEY", None)
     finally:
         os.environ.clear()
         os.environ.update(real_env)
@@ -1461,7 +1521,7 @@ async def check_ai_switched_off():
         FakeResponse(200, text="OK"),
     ])
     cfg = make_cfg(
-        minimax_api_key="ключ",
+        ai_api_key="ключ",
         rewrite_switch=False,
         promo_views=700,
         promo_delay=0,
@@ -1493,7 +1553,7 @@ async def check_ai_switched_off():
     check("сбоев в цепочке нет", bot.stats["errors"] == 0, str(bot.stats["errors"]))
 
     # ==== выбор человека сохраняется, а слова честные ====
-    off_cfg = make_cfg(bot_token="900:AAstub", minimax_api_key="ключ", rewrite_switch=False, rewrite_default=False)
+    off_cfg = make_cfg(bot_token="900:AAstub", ai_api_key="ключ", rewrite_switch=False, rewrite_default=False)
     off_world = build_world(off_cfg)
     off_client = off_world["client"]
     off_bot, off_registry, _ = await make_bot(off_world)
@@ -3850,7 +3910,7 @@ async def check_cabinet_launch():
     print("\n[23] Пошаговый запуск и экран «Результат»: идёт либо названа причина")
     from store import MAX_POSTS_PER_DAY
 
-    cfg = make_cfg(bot_token="900:AAstub", minimax_api_key="key")
+    cfg = make_cfg(bot_token="900:AAstub", ai_api_key="key")
     world = build_world(cfg)
     client = world["client"]
     bot, registry, _ = await make_bot(world)

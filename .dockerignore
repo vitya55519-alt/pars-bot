@@ -1,0 +1,10 @@
+.git
+.env
+*.session
+*.session-journal
+login_journal.txt
+session_string.txt
+export_session.py
+selftest.py
+__pycache__
+.venv

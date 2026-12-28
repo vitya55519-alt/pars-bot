@@ -324,7 +324,7 @@ class Panel:
 
     async def _toggle_category_rewrite(self, query, topic_id: int) -> None:
         enabled = await self.registry.toggle_category_rewrite(topic_id)
-        if enabled and (not self.cfg.ai_enabled or not self.cfg.minimax_api_key):
+        if enabled and (not self.cfg.ai_enabled or not self.cfg.ai_api_key):
             self.notice = f"Выбор сохранён; {self.ai_line()}."
         elif enabled:
             self.notice = "Для новых постов этой темы выбрано переписывание текста нейросетью."
@@ -635,7 +635,7 @@ class Panel:
     def ai_line(self) -> str:
         if not self.cfg.ai_enabled:
             return "нейросеть выключена — выходит текст автора"
-        if not self.cfg.minimax_api_key:
+        if not self.cfg.ai_api_key:
             return "нейросеть недоступна — выходит текст автора"
         return "нейросеть доступна; используется только там, где выбрано переписывание"
 
@@ -723,7 +723,7 @@ class Panel:
         reactions = self.registry.reactions_for(category)
         if not rewrite:
             text_state = "словами автора"
-        elif not self.cfg.ai_enabled or not self.cfg.minimax_api_key:
+        elif not self.cfg.ai_enabled or not self.cfg.ai_api_key:
             text_state = f"{self.ai_line()}. Выбор переписывания сохранён"
         else:
             text_state = "переписываем с помощью нейросети"
