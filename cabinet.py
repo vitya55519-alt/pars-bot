@@ -799,7 +799,7 @@ class Cabinet:
 
     @property
     def _ai_ready(self) -> bool:
-        return bool(self.cfg.ai_enabled and self.cfg.minimax_api_key)
+        return bool(self.cfg.ai_enabled and self.cfg.ai_api_key)
 
     def _text_line(self, tenant: Tenant) -> str:
         if not tenant.rewrite:
